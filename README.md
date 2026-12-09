@@ -213,6 +213,45 @@ python -m http.server 8000
 
 上述方式只提供静态页面，不会启动 FigureForge 后端。使用 FigureForge 的完整功能，推荐访问[在线工具](https://topconf-paper-figure-gallery.cn/forge/)，并按页面提示配置所选服务商的 API Key；自行部署还需配置相应后端服务与接口。
 
+## 🔌 一体化服务器与流水线 API（自用扩展）/ All-in-one server & pipeline API
+
+除静态服务器外，本仓库附带单文件一体化服务器 `gallery-server.py`（纯 Python 标准库，无需依赖）：
+
+```bash
+python3 gallery-server.py                       # 上游默认 https://llm-center.modelbest.co，端口 8099
+RELAY_UPSTREAM=https://127.0.0.1:18864 RELAY_INSECURE=1 python3 gallery-server.py   # 本机自签网关
+# 打开 http://localhost:8099/forge/index.html
+```
+
+- **同源代理**：一个端口同时服务静态页面与 `/v1/*` API 转发，浏览器无 CORS / 无中转配置；Key 只存浏览器 localStorage 或随请求头透传，服务端不落盘。
+- **b64 注入**：自动为图像生成 / 编辑请求注入 `response_format=b64_json`，规避不可达的 CDN 外链（实测上游 2K/4K 通道只回外链，仅 1K 尺寸返回图片数据；API 层对 2K/4K 自动降级到 1K 重试并附 `warning`）。
+- **本地扩展（零改动 workflow-lock 锁定代码）**：`forge/forge-overlay.js` 由服务器在响应 `/forge/index.html` 时动态注入（磁盘上的 `index.html` 保持原样），包含五项功能：
+  1. 大图（lightbox）内直接勾选 / 取消参考图；
+  2. 「图内文字」语言选项（自动 / 中文 / English，生成前自动检测并翻译 prompt）；
+  3. 第 4 步改为手动开始——生成后视图停留在第 3 步结果，点击「开始第 4 步」才进行整图识别；
+  4. 「⬇ 导出已选用例(JSON)」——把人工挑选的参考图导出为 `refIds` 数组与元数据；
+  5. 1K 分辨率守卫——默认 1K，选择 2K/4K 时提示后端限制。
+
+### 流水线 API / Pipeline API
+
+设计：人工只负责在 Step 2 挑选参考图并导出 `refIds`；图 prompt 由任意外部模型生成（例如直接阅读项目源码，比 PDF 提取更准确），再调用 API 出图：
+
+```
+GET  /api/help                     # 端点自述 / endpoint listing
+GET  /api/refs/{id}                # 单张用例元数据 + 图片 URL
+POST /api/refs   {"ids":[...]}     # 批量元数据 / batch metadata
+POST /api/draft                    # 出图 / generate（?format=binary 直接返回 PNG 字节）
+```
+
+```bash
+curl -X POST http://localhost:8099/api/draft \
+  -H "Authorization: Bearer <your-llm-center-key>" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"<figure prompt written by your model>","refIds":["icml2025-1463"],"size":"1280x720"}'
+```
+
+`/api/draft` 支持字段：`prompt`（必填）、`refIds`（≤10 张画廊用例 id，走 `/images/edits` 风格参考）、`refImages`（原始 base64 图）、`model`、`size` 或 `ratio`+`resolution`、`n`、`strict_size`。`modelbest-relay.py` 为独立 CORS 中转备用。完整配置说明（manifest 服务商配置、尺寸对照、故障排查）见 [MODELBEST-SETUP.md](MODELBEST-SETUP.md)。
+
 ## 🗃️ 仓库结构
 
 ```
