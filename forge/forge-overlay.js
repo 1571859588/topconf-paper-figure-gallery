@@ -647,3 +647,111 @@
   var prov = document.getElementById("provider");
   if (prov) prov.addEventListener("change", function () { setTimeout(tryFill, 0); });
 })();
+
+/* =====================================================================
+ * Feature 7 (2026-12-13): restore the full provider list.
+ *
+ * The newer upstream build only offers its two sponsors: after loading the
+ * manifest it runs  delete MAN.providers[sf|claude|custom]  and rebuilds the
+ * 服务商 dropdown with just [infistar, nonelinear] — so OpenAI(custom) and
+ * every other provider disappeared from the UI.
+ *
+ * Two-part restore, without touching the locked module code:
+ *   1. Response.prototype.json keeps a reference to the parsed manifest
+ *      object (the same object the module assigns to MAN) and re-adds the
+ *      deleted entries a moment later, after the module's synchronous
+ *      delete block has run.
+ *   2. A MutationObserver on the #provider select re-appends the missing
+ *      options whenever the app rebuilds it, and reselects the user's saved
+ *      provider (dispatching a real change event so the module's own
+ *      handler initialises the key/models/relay UI).
+ * ===================================================================== */
+(function () {
+  "use strict";
+  if (window.__ffProvidersInstalled) return;
+  if (typeof Response === "undefined" || !Response.prototype
+      || typeof Response.prototype.json !== "function") return; /* ancient runtime */
+  window.__ffProvidersInstalled = true;
+
+  var RESTORE = ["oai", "ark", "glm", "ds", "kimi", "qwen", "hy", "sf", "claude", "custom"];
+
+  /* ---- 1) keep the module's MAN.providers complete ---- */
+  var lastManifest = null; /* same object the module assigns to MAN */
+  var origJson = Response.prototype.json;
+  Response.prototype.json = function () {
+    return origJson.call(this).then(function (d) {
+      if (d && d.providers && typeof d.providers === "object"
+          && (d.providers.custom || d.providers.sf || d.providers.claude)) {
+        lastManifest = d;
+      }
+      return d;
+    });
+  };
+  function reviveDeletedProviders() {
+    if (!lastManifest || !lastManifest.providers) return;
+    fetch("data/manifest.json", { cache: "no-store" })
+      .then(function (r) { return r.ok ? origJson.call(r) : null; })
+      .then(function (m) {
+        var p = (m && m.providers) || {};
+        /* The module deletes sf/claude/custom after assigning MAN; this runs
+           once its option-building (and the deletes) are done, so the revived
+           entries stick. Same object reference → MAN sees them. */
+        ["sf", "claude", "custom"].forEach(function (k) {
+          if (p[k] && !lastManifest.providers[k]) lastManifest.providers[k] = p[k];
+        });
+      }).catch(function () {});
+  }
+
+  /* ---- 2) re-append the missing dropdown options ---- */
+  var labels = null;
+  function loadLabels() {
+    if (labels) return Promise.resolve(labels);
+    return fetch("data/manifest.json", { cache: "no-store" })
+      .then(function (r) { return r.ok ? origJson.call(r) : null; })
+      .then(function (m) {
+        labels = {};
+        var p = (m && m.providers) || {};
+        Object.keys(p).forEach(function (k) { labels[k] = p[k].label || k; });
+        return labels;
+      })
+      .catch(function () { labels = {}; return labels; });
+  }
+
+  function restoreOptions() {
+    var s = document.getElementById("provider");
+    if (!s || !s.options || !s.options.length) return;
+    reviveDeletedProviders(); /* after the app's init block ran (deletes done) */
+    loadLabels().then(function (lab) {
+      if (!s.isConnected) return;
+      var existing = {};
+      Array.prototype.forEach.call(s.options, function (o) { existing[o.value] = 1; });
+      var changed = false;
+      RESTORE.forEach(function (id) {
+        if (!lab[id] || existing[id]) return;
+        var o = document.createElement("option");
+        o.value = id;
+        o.textContent = lab[id];
+        s.appendChild(o);
+        changed = true;
+      });
+      if (!changed) return;
+      var saved = "";
+      try { saved = localStorage.getItem("ff_provider") || ""; } catch (e) {}
+      if (saved && RESTORE.indexOf(saved) >= 0 && !s.value) {
+        s.value = saved;
+        s.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+  }
+
+  var s = document.getElementById("provider");
+  if (s) {
+    var pending = false;
+    new MutationObserver(function () {
+      if (pending) return;
+      pending = true;
+      setTimeout(function () { pending = false; restoreOptions(); }, 0);
+    }).observe(s, { childList: true });
+    restoreOptions();
+  }
+})();
