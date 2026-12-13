@@ -576,6 +576,133 @@
 })();
 
 /* =====================================================================
+ * Feature 9 (2026-12-13): import a reference-id JSON (the counterpart of the
+ * export button). Reads a previously exported file (either the full export
+ * object or a bare id array) and re-selects those gallery figures, so a
+ * session can be resumed without re-picking thumbnails. Selection goes
+ * through the page's own delegated #grid click (MAX_REFS guard, count hint,
+ * refs strip all update); already-selected ids are left untouched, unknown
+ * ids are reported.
+ * ===================================================================== */
+(function () {
+  "use strict";
+  if (window.__ffImportRefsInstalled) return;
+  window.__ffImportRefsInstalled = true;
+
+  var L = function (zh, en) { return (window.GAL_I18N && GAL_I18N.lang === "en") ? en : zh; };
+  var tools = document.querySelector(".refs-tools");
+  if (!tools) return;
+
+  var btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = "ffImportRefsBtn";
+  btn.className = "btn-ghost";
+  btn.style.marginLeft = "8px";
+  tools.appendChild(btn);
+  var msg = document.createElement("span");
+  msg.id = "ffImportRefsMsg";
+  msg.style.cssText = "margin-left:8px;font-size:12px;color:var(--muted,#64748b);";
+  tools.appendChild(msg);
+  var input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".json,application/json";
+  input.style.display = "none";
+  document.body.appendChild(input);
+
+  function label() {
+    btn.textContent = L("⬆ 导入用例(JSON)", "⬆ Import refs (JSON)");
+    btn.title = L("导入之前导出的参考图 JSON,自动恢复勾选",
+                  "Import a previously exported refs JSON and re-select them");
+  }
+  label();
+  document.addEventListener("langchange", label);
+
+  var records = null;
+  function loadRecords() {
+    if (records) return Promise.resolve(records);
+    return fetch("data/figures.json")
+      .then(function (r) { return r.ok ? r.json() : []; })
+      .then(function (figs) {
+        records = {};
+        figs.forEach(function (f) { records[f.id] = f; });
+        return records;
+      })
+      .catch(function () { records = {}; return records; });
+  }
+
+  function currentSelectedIds() {
+    return Array.prototype.map.call(
+      document.querySelectorAll("#refsStrip .refmini .x"),
+      function (x) { return x.dataset.id; }
+    );
+  }
+  function selectById(id) {
+    var card = Array.prototype.find.call(
+      document.querySelectorAll("#grid .rc"),
+      function (el) { return el.dataset.id === id; }
+    );
+    if (card) { card.click(); return; }
+    var grid = document.getElementById("grid");
+    if (!grid) return;
+    var tmp = document.createElement("div");
+    tmp.className = "rc";
+    tmp.dataset.id = id;
+    tmp.style.display = "none";
+    grid.appendChild(tmp);
+    tmp.click();
+    tmp.remove();
+  }
+
+  function extractIds(d) {
+    var ids = [];
+    if (Array.isArray(d)) ids = d;
+    else if (d && Array.isArray(d.refIds)) ids = d.refIds;
+    else if (d && Array.isArray(d.refs)) {
+      ids = d.refs.map(function (r) { return r && typeof r === "object" ? r.id : r; });
+    }
+    return ids.filter(function (x) { return typeof x === "string" && x; });
+  }
+
+  var msgTimer = null;
+  function say(text) {
+    msg.textContent = text;
+    if (msgTimer) clearTimeout(msgTimer);
+    msgTimer = setTimeout(function () { msg.textContent = ""; }, 8000);
+  }
+
+  function handleFile(file) {
+    file.text().then(function (text) {
+      var d;
+      try { d = JSON.parse(text); }
+      catch (e) { say(L("文件不是合法 JSON", "File is not valid JSON")); return; }
+      var ids = Array.from(new Set(extractIds(d)));
+      if (!ids.length) { say(L("文件里没有找到参考图 id", "No reference ids found in the file")); return; }
+      loadRecords().then(function (recs) {
+        var unknown = ids.filter(function (id) { return !recs[id]; });
+        var known = ids.filter(function (id) { return !!recs[id]; });
+        var sel = currentSelectedIds();
+        var added = 0, already = 0;
+        known.forEach(function (id) {
+          if (sel.indexOf(id) >= 0) { already++; return; }
+          selectById(id);
+          sel.push(id);
+          added++;
+        });
+        var parts = [L("已勾选 " + added + " 张", added + " selected")];
+        if (already) parts.push(L("已选过 " + already + " 张", already + " already selected"));
+        if (unknown.length) parts.push(L("未知 id " + unknown.length + " 个跳过", unknown.length + " unknown ids skipped"));
+        say(parts.join(" · "));
+      });
+    }).catch(function () { say(L("读取文件失败", "Could not read the file")); });
+  }
+
+  btn.addEventListener("click", function () { input.value = ""; input.click(); });
+  input.addEventListener("change", function () {
+    if (input.files && input.files[0]) handleFile(input.files[0]);
+  });
+})();
+
+/* =====================================================================
  * Feature 5 (2026-12-09): resolution guard.
  *
  * Verified 2026-12-09: the llm-center upstream's 2K/4K image channels ignore
