@@ -149,6 +149,8 @@ class Handler(SimpleHTTPRequestHandler):
                     "GET /api/refs/{id}": "one gallery figure's metadata + image URLs",
                     "POST /api/refs": '{"ids":["icml2025-1463",...]} -> metadata for many',
                     "POST /api/draft": "generate a figure draft; see fields below",
+                    "GET /api/key": "server-provided key for the local browser session "
+                                   "(loopback-only, no CORS; needs GALLERY_API_KEY env)",
                 },
                 "draft": {
                     "auth": "Authorization: Bearer <llm-center key> (forwarded, never stored)",
@@ -185,6 +187,27 @@ class Handler(SimpleHTTPRequestHandler):
                 rec = self._api_refs_record(str(rid), origin)
                 (refs if rec else missing).append(rec or rid)
             return self._json(200, {"refs": refs, "missing": missing})
+
+        if path == "/api/key" and self.command == "GET":
+            # Server-provided key for the local browser session (like start-claude.sh
+            # puts the key in the env). Served ONLY to loopback-named origins and
+            # WITHOUT CORS headers, so other websites cannot read it through the
+            # visitor's browser; key lives in the GALLERY_API_KEY env var only.
+            key = os.environ.get("GALLERY_API_KEY", "")
+            host = (self.headers.get("Host") or "").split(":")[0].strip("[]").lower()
+            if not key:
+                return self._json(404, {"error": "no key configured "
+                                                 "(start the server with GALLERY_API_KEY)"})
+            if host not in ("localhost", "127.0.0.1", "::1"):
+                return self._json(403, {"error": "key endpoint is loopback-only; "
+                                                  "open the page via http://localhost:%d" % PORT})
+            data = json.dumps({"key": key}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
 
         if path == "/api/draft" and self.command == "POST":
             return self._api_draft(origin, params)

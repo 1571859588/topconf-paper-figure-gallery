@@ -69,16 +69,18 @@ gpt-image-2.5-sunburst / gpt-image-2.5-flare(可用环境变量 GALLERY_IMAGE_MO
 
 ## 重启/停止本服务器上的服务
 
+一键启动(推荐,与 `~/start-claude.sh` 同款模式:预检 llm-san/隧道/上游,
+key 走 `GALLERY_API_KEY` 环境变量,浏览器打开页面自动填充 🔑 框):
+
 ```bash
-pgrep -af gallery-server.py        # 查看
-kill <pid>                         # 停止
-cd /mnt/public/nyt1/sci/version_eda/figs/topconf-paper-figure-gallery
-RELAY_UPSTREAM=https://127.0.0.1:18864 RELAY_INSECURE=1 PORT=8099 \
-  nohup python3 gallery-server.py > /data/home/nieyuntao/tmp/gallery_http.log 2>&1 &
+bash ~/start-gallery.sh              # 启动/重启(自动杀旧实例)
+START_CLAUDE_DRYRUN=1 bash ~/start-gallery.sh   # 只检查不启动
+kill <pid>                            # 停止(或脚本里的 ps/awk 法,勿用 pkill -f)
 ```
 
-(注意:不要用 `pkill -f gallery-server.py` 之类的复合命令,pkill 会匹配到
-自己所在的命令行把 shell 杀掉;按 pid kill。)
+日志:`~/.gallery-server.log`(旧路径 /data/home/nieyuntao/tmp/gallery_http.log 已弃用)。
+`/api/key` 只对 loopback Host(`http://localhost:8099` 打开页面)开放且不带 CORS
+头,其他网站无法通过浏览器偷读;用服务器 IP 直开页面时不自动填 key,需手动粘贴。
 
 ## 在你自己电脑上跑(不依赖本服务器)
 

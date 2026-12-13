@@ -613,3 +613,37 @@
   document.addEventListener("langchange", sync);
   sync();
 })();
+
+/* =====================================================================
+ * Feature 6 (2026-12-13): server-provided key, auto-filled.
+ *
+ * Like ~/start-claude.sh puts the llm-center key in the process env, the
+ * gallery server holds it in GALLERY_API_KEY and serves it at /api/key
+ * (loopback-only, no CORS headers — other sites cannot read it through the
+ * browser). When the 🔑 box is empty (fresh browser / cleared storage), the
+ * overlay fetches it once, fills the box and lets the page's own input
+ * handler persist it to localStorage, so later visits work offline of this.
+ * ===================================================================== */
+(function () {
+  "use strict";
+  if (window.__ffAutoKeyInstalled) return;
+  window.__ffAutoKeyInstalled = true;
+
+  function tryFill() {
+    var el = document.getElementById("key");
+    if (!el || (el.value || "").trim()) return;
+    fetch("/api/key").then(function (r) {
+      return r.ok ? r.json() : null;
+    }).then(function (d) {
+      if (!d || !d.key) return;
+      var box = document.getElementById("key");
+      if (!box || (box.value || "").trim()) return;
+      box.value = d.key;
+      box.dispatchEvent(new Event("input", { bubbles: true })); /* page persists it */
+    }).catch(function () { /* no key configured — manual paste as before */ });
+  }
+  tryFill();
+  /* Provider switches restore from per-provider storage; refill when empty. */
+  var prov = document.getElementById("provider");
+  if (prov) prov.addEventListener("change", function () { setTimeout(tryFill, 0); });
+})();

@@ -241,7 +241,10 @@ GET  /api/help                     # 端点自述 / endpoint listing
 GET  /api/refs/{id}                # 单张用例元数据 + 图片 URL
 POST /api/refs   {"ids":[...]}     # 批量元数据 / batch metadata
 POST /api/draft                    # 出图 / generate（?format=binary 直接返回 PNG 字节）
+GET  /api/key                      # 服务器代管的 key（仅 loopback、无 CORS；需 GALLERY_API_KEY 环境变量）
 ```
+
+启动时通过 `GALLERY_API_KEY` 环境变量把 key 交给服务进程（不写进仓库文件），浏览器从 `http://localhost:<port>` 打开 forge 页面时会自动填充并记住 key（localStorage），无需每次手动粘贴。
 
 ```bash
 curl -X POST http://localhost:8099/api/draft \
