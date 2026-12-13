@@ -581,7 +581,8 @@ class Handler(SimpleHTTPRequestHandler):
                 # provider: upstream requires api.openai.com + https + no port,
                 # which excludes our http://localhost:8099/v1 base and empties
                 # the 出图模型 dropdown.
-                page = self._rewrite_module(page, MODULE_REWRITES)
+                page = self._rewrite_module(page,
+                                            MODULE_REWRITES.get(self.path.split("?")[0], []))
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.send_header('Content-Length', str(len(page)))
