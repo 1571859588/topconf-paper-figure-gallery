@@ -54,6 +54,21 @@ RETRIEVAL_UPSTREAM = os.environ.get("RETRIEVAL_UPSTREAM",
 RETRIEVAL_BASE_REMOTE = (RETRIEVAL_UPSTREAM + "/api/retrieval/v1").encode()
 RETRIEVAL_BASE_LOCAL = b"/api/retrieval/v1"
 
+# Served-content rewrites for forge module files (disk files stay untouched).
+# step3-reference-models.mjs gates the 出图模型 dropdown on an exact-host
+# whitelist; allow the local same-origin proxy base as an OpenAI-compatible
+# endpoint so gpt-image-2.5-* become selectable through the local provider.
+MODULE_REWRITES = {
+    "/forge/step3-reference-models.mjs": [
+        (b"oai: {hosts:['api.openai.com'],models:new Set(openai)},",
+         b"oai: {hosts:['api.openai.com','localhost','127.0.0.1'],models:new Set(openai)},"),
+        (b"return url.protocol==='https:'&&!url.port&&!url.username&&!url.password&&policy.hosts.includes(url.hostname);",
+         b"return (url.protocol==='https:'&&!url.port&&!url.username&&!url.password"
+         b"||(url.protocol==='http:'&&(url.hostname==='localhost'||url.hostname==='127.0.0.1')))"
+         b"&&!url.username&&!url.password&&policy.hosts.includes(url.hostname);"),
+    ],
+}
+
 
 class Handler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -510,12 +525,39 @@ class Handler(SimpleHTTPRequestHandler):
 
     OVERLAY_TAG = b'<script src="./forge-overlay.js" defer></script>'
 
+    @staticmethod
+    def _rewrite_module(content, pairs):
+        for old, new in pairs:
+            content = content.replace(old, new)
+        return content
+
+    def _serve_rewritten(self, relpath, pairs):
+        """Serve a repo file with our content rewrites applied (disk untouched)."""
+        try:
+            with open(os.path.join(ROOT, relpath.lstrip("/")), "rb") as f:
+                content = f.read()
+        except OSError:
+            return False
+        rewritten = self._rewrite_module(content, pairs)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/javascript; charset=utf-8")
+        self.send_header("Content-Length", str(len(rewritten)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(rewritten)
+        return True
+
     def do_GET(self):
         if self.path.split("?")[0] == "/favicon.ico":
             self.send_response(204)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        for relpath, pairs in MODULE_REWRITES.items():
+            if self.path.split("?")[0] == relpath:
+                if self._serve_rewritten(relpath, pairs):
+                    return
+                break  # fall through to the static server
         if self._is_local_api():
             return self._handle_local_api()
         # Local extension: inject the overlay script into the forge page without
@@ -535,6 +577,11 @@ class Handler(SimpleHTTPRequestHandler):
                 # Rewrite the retrieval client's base to the same-origin proxy
                 # (the hosted service 403s foreign browser origins).
                 page = page.replace(RETRIEVAL_BASE_REMOTE, RETRIEVAL_BASE_LOCAL)
+                # Relax the reference-image whitelist for the local proxy
+                # provider: upstream requires api.openai.com + https + no port,
+                # which excludes our http://localhost:8099/v1 base and empties
+                # the 出图模型 dropdown.
+                page = self._rewrite_module(page, MODULE_REWRITES)
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.send_header('Content-Length', str(len(page)))
