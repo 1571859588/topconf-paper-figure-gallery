@@ -405,19 +405,37 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(msg)
             return
-        # The gateway routes image models by root name but never lists them in
-        # /v1/models, which makes forge warn "not in your account's live list".
-        # Append the known-working image models so the warning stops.
+        # The gateway's /v1/models returns opaque deployment ids (e.g. GPT_lpx2wt)
+        # but each entry carries the common root name in `root`/`modelName`
+        # (e.g. gpt-6.3-astra) — and root names route. Rewrite ids to the common
+        # names (deduped) so the forge dropdown reads like a model list; the raw
+        # deployment id is kept in `deployment_id`. Image models never appear in
+        # the list, so append the known-working ones (stops the "not in your live
+        # list" warning).
         if (self.command == "GET" and status == 200
                 and self.path.split("?")[0].rstrip("/").endswith("/models")
                 and "json" in ((headers or {}).get("Content-Type") or "")):
             try:
                 d = json.loads(data)
-                ids = [m.get("id") for m in d.get("data", [])]
-                add = [x for x in IMAGE_MODELS if x not in ids]
-                if add:
-                    d["data"] = d.get("data", []) + [
-                        {"id": x, "object": "model", "owned_by": "llm-center"} for x in add]
+                seen, out_data = set(), []
+                for m in d.get("data", []):
+                    mid = m.get("id") or ""
+                    root = m.get("root") or m.get("modelName") or ""
+                    if root and root != mid:
+                        if root in seen:
+                            continue  # another deployment of the same model
+                        seen.add(root)
+                        m = dict(m)
+                        m["deployment_id"] = mid
+                        m["id"] = root
+                    elif mid:
+                        seen.add(mid)
+                    if m:
+                        out_data.append(m)
+                add = [x for x in IMAGE_MODELS if x not in seen]
+                out_data += [{"id": x, "object": "model", "owned_by": "llm-center"} for x in add]
+                if out_data:
+                    d["data"] = out_data
                     data = json.dumps(d).encode()
             except Exception:
                 pass  # leave the upstream payload untouched
