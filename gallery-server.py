@@ -47,6 +47,13 @@ HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailers",
 IMAGE_MODELS = [x for x in os.environ.get("GALLERY_IMAGE_MODELS",
                  "gpt-image-2.5-sunburst,gpt-image-2.5-flare").split(",") if x]
 
+# The upstream's hosted retrieval service (gallery search), proxied same-origin
+# because it 403s foreign browser origins.
+RETRIEVAL_UPSTREAM = os.environ.get("RETRIEVAL_UPSTREAM",
+                                    "https://topconf-paper-figure-gallery.cn").rstrip("/")
+RETRIEVAL_BASE_REMOTE = (RETRIEVAL_UPSTREAM + "/api/retrieval/v1").encode()
+RETRIEVAL_BASE_LOCAL = b"/api/retrieval/v1"
+
 
 class Handler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -187,6 +194,35 @@ class Handler(SimpleHTTPRequestHandler):
                 rec = self._api_refs_record(str(rid), origin)
                 (refs if rec else missing).append(rec or rid)
             return self._json(200, {"refs": refs, "missing": missing})
+
+        if path.startswith("/api/retrieval/"):
+            # The newer upstream build moved gallery search to its hosted
+            # service, which 403s foreign browser origins. The server can reach
+            # it directly (no Origin header), so proxy it same-origin; the
+            # served page's RetrievalClient base is rewritten to this route.
+            blen = int(self.headers.get("Content-Length") or 0)
+            body_raw = self.rfile.read(blen) if blen else None
+            req = urllib.request.Request(RETRIEVAL_UPSTREAM + path, data=body_raw,
+                                         method=self.command)
+            if body_raw or self.command == "POST":
+                req.add_header("Content-Type",
+                               self.headers.get("Content-Type") or "application/json")
+            try:
+                with urllib.request.urlopen(req, timeout=TIMEOUT, context=ssl.create_default_context()) as resp:
+                    status, rdata, rh = resp.status, resp.read(), resp.headers
+            except urllib.error.HTTPError as e:
+                status, rdata, rh = e.code, e.read(), e.headers
+            except Exception as e:
+                return self._json(502, {"error": "retrieval upstream unreachable: %s" % e})
+            self.send_response(status)
+            self._cors()
+            for k, v in (rh or {}).items():
+                if k.lower() not in HOP and not k.lower().startswith("access-control"):
+                    self.send_header(k, v)
+            self.send_header("Content-Length", str(len(rdata)))
+            self.end_headers()
+            self.wfile.write(rdata)
+            return
 
         if path == "/api/key" and self.command == "GET":
             # Server-provided key for the local browser session (like start-claude.sh
@@ -475,6 +511,11 @@ class Handler(SimpleHTTPRequestHandler):
     OVERLAY_TAG = b'<script src="./forge-overlay.js" defer></script>'
 
     def do_GET(self):
+        if self.path.split("?")[0] == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self._is_local_api():
             return self._handle_local_api()
         # Local extension: inject the overlay script into the forge page without
@@ -491,6 +532,9 @@ class Handler(SimpleHTTPRequestHandler):
                 i = page.rfind(marker)
                 if self.OVERLAY_TAG not in page and i != -1:
                     page = page[:i] + self.OVERLAY_TAG + page[i:]
+                # Rewrite the retrieval client's base to the same-origin proxy
+                # (the hosted service 403s foreign browser origins).
+                page = page.replace(RETRIEVAL_BASE_REMOTE, RETRIEVAL_BASE_LOCAL)
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.send_header('Content-Length', str(len(page)))
